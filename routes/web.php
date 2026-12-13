@@ -6,7 +6,7 @@ use App\Http\Controllers\GenerationController;
 use App\Http\Middleware\EnsureUserIsAdmin;
 use Illuminate\Support\Facades\Route;
 
-Route::inertia('/', 'Welcome')->name('home');
+Route::get('/', fn () => redirect()->route(auth()->check() ? 'generations.index' : 'login'))->name('home');
 
 Route::middleware(['auth'])->group(function () {
 
