@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Billing\Money;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
 
@@ -41,6 +42,12 @@ class HandleInertiaRequests extends Middleware
             'auth' => [
                 'user' => $request->user(),
             ],
+            'credits' => fn () => $request->user() ? [
+                'balance' => Money::toArray($request->user()->balance_nano),
+                'reserved' => Money::toArray($request->user()->reserved_nano),
+                'available' => Money::toArray($request->user()->availableNano()),
+                'packs' => config('pixelforge.credit_packs'),
+            ] : null,
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
         ];
     }

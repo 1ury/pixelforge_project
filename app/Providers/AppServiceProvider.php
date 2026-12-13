@@ -2,6 +2,9 @@
 
 namespace App\Providers;
 
+use App\Billing\PricingCalculator;
+use App\Pixelforge\PixelforgeClient;
+use App\Pixelforge\WebhookSignature;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +18,20 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->singleton(PixelforgeClient::class, fn () => new PixelforgeClient(
+            baseUrl: config('pixelforge.base_url'),
+            apiKey: config('pixelforge.api_key'),
+            timeout: config('pixelforge.timeout'),
+        ));
+
+        $this->app->singleton(WebhookSignature::class, fn () => new WebhookSignature(
+            secret: (string) config('pixelforge.webhook_secret'),
+            toleranceSeconds: config('pixelforge.webhook_tolerance'),
+        ));
+
+        $this->app->singleton(PricingCalculator::class, fn () => new PricingCalculator(
+            markupPercent: config('pixelforge.markup_percent'),
+        ));
     }
 
     /**
