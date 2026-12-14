@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Billing\CreditLedger;
 use App\Enums\CreditTransactionType;
 use App\Enums\GenerationStatus;
 use App\Generations\GenerationStateMachine;
@@ -9,6 +10,7 @@ use App\Models\CreditTransaction;
 use App\Models\Generation;
 use App\Models\User;
 use App\Pixelforge\WebhookSignature;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\PixelforgeFixtures;
@@ -129,6 +131,63 @@ class WebhookTest extends TestCase
         // The POST response (status queued) lands afterwards and must not regress it.
         app(GenerationStateMachine::class)->apply($pending, $this->remoteGeneration($pending, 'queued'));
         $this->assertSame(GenerationStatus::Processing, $pending->fresh()->status);
+    }
+
+    public function test_a_success_after_an_unconfirmed_submission_is_charged_once(): void
+    {
+        // The POST never answered, so we gave up and released the hold.
+        $pending = $this->pendingSubmission();
+        app(GenerationStateMachine::class)->failSubmission($pending, 'submission_unconfirmed', 'Not confirmed.');
+        $this->assertSame(self::HOLD, $this->user->fresh()->reserved_nano); // only the setUp generation's
+
+        // Pixelforge did create it: we were billed and the image exists.
+        $remote = $this->remoteGeneration($pending, 'succeeded');
+        $this->deliver($this->webhookEvent('evt_late_1', $remote))->assertNoContent();
+        $this->deliver($this->webhookEvent('evt_late_2', $remote))->assertNoContent();
+
+        $this->assertSame(GenerationStatus::Succeeded, $pending->fresh()->status);
+        $this->assertNull($pending->fresh()->error_code);
+        $this->assertSame(1_000_000_000 - self::SUCCEEDED_CHARGE_NANO, $this->user->fresh()->balance_nano);
+        $this->assertSame(self::HOLD, $this->user->fresh()->reserved_nano);
+        $this->assertSame(1, CreditTransaction::query()->where('type', CreditTransactionType::Charge)->count());
+    }
+
+    public function test_a_rejected_submission_is_not_revived_by_a_later_success(): void
+    {
+        $pending = $this->pendingSubmission();
+        app(GenerationStateMachine::class)->failSubmission($pending, 'content_policy_violation', 'Rejected.');
+
+        $this->deliver($this->webhookEvent('evt_odd', $this->remoteGeneration($pending, 'succeeded')));
+
+        $this->assertSame(GenerationStatus::Failed, $pending->fresh()->status);
+        $this->assertSame(1_000_000_000, $this->user->fresh()->balance_nano);
+    }
+
+    public function test_the_database_refuses_a_second_charge_for_a_generation(): void
+    {
+        // Backstop below the state machine: call the ledger twice directly.
+        $ledger = app(CreditLedger::class);
+        $ledger->charge($this->generation, self::SUCCEEDED_CHARGE_NANO);
+
+        try {
+            $ledger->charge($this->generation, self::SUCCEEDED_CHARGE_NANO);
+            $this->fail('A second charge was accepted.');
+        } catch (UniqueConstraintViolationException) {
+            // Expected.
+        }
+
+        $this->assertSame(1_000_000_000 - self::SUCCEEDED_CHARGE_NANO, $this->user->fresh()->balance_nano);
+        $this->assertSame(0, $this->user->fresh()->reserved_nano);
+    }
+
+    private function pendingSubmission(): Generation
+    {
+        $this->user->increment('reserved_nano', self::HOLD);
+
+        return Generation::factory()->for($this->user)->create([
+            'status' => GenerationStatus::Submitting,
+            'hold_nano' => self::HOLD,
+        ]);
     }
 
     public function test_an_invalid_signature_is_rejected_and_changes_nothing(): void

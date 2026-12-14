@@ -41,9 +41,13 @@ final class SpendReport
         }
 
         $days = collect($dates)
-            ->map(function (string $day) use ($byDay, $usage) {
+            ->map(function (string $day) use ($byDay, $usage, $usageError) {
                 $dayGenerations = $byDay->get($day, collect());
                 $ours = $this->totals($dayGenerations);
+                // A day Pixelforge leaves out means they billed nothing: if we
+                // have generations on it, that is a mismatch, not a day to skip.
+                $theirs = $usage[$day]
+                    ?? ($usageError === null && $ours['generations'] > 0 ? $this->emptyUsageDay() : null);
 
                 return [
                     'date' => $day,
@@ -56,7 +60,7 @@ final class SpendReport
                         ])
                         ->sortByDesc('charged.nano')
                         ->values(),
-                    'pixelforge' => isset($usage[$day]) ? $this->compare($ours, $usage[$day]) : null,
+                    'pixelforge' => $theirs === null ? null : $this->compare($ours, $theirs),
                 ];
             })
             ->reverse()
@@ -126,6 +130,12 @@ final class SpendReport
                 && (int) $theirs['generations'] === $ours['generations']
                 && $tokens === $ours['tokens'],
         ];
+    }
+
+    /** @return array<string, int|string> */
+    private function emptyUsageDay(): array
+    {
+        return ['generations' => 0, 'cost_usd' => '0', ...array_fill_keys(TokenUsage::TYPES, 0)];
     }
 
     /** @return array{0: array<string, array<string, mixed>>, 1: ?string} usage keyed by date, and an error */

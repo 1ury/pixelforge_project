@@ -138,7 +138,12 @@ function retryGeneration() {
                         <span
                             v-else-if="generation.status === 'failed'"
                             class="text-emerald-700 dark:text-emerald-400"
-                            >Not charged</span
+                            >{{
+                                generation.error_code ===
+                                'submission_unconfirmed'
+                                    ? 'Not charged so far'
+                                    : 'Not charged'
+                            }}</span
                         >
                         <span v-else class="text-muted-foreground"
                             >Known when it finishes</span

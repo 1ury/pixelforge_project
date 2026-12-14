@@ -26,6 +26,9 @@ class SubmitGeneration implements ShouldQueue
 {
     use Queueable;
 
+    /** Don't promise more than we know: a late success would still be charged. */
+    private const UNCONFIRMED_NOTICE = 'You have not been charged. If the image was created after all, it will appear here and be charged.';
+
     /** Releases are counted as attempts; retryUntil() is the real bound. */
     public int $tries = 0;
 
@@ -81,7 +84,7 @@ class SubmitGeneration implements ShouldQueue
         app(GenerationStateMachine::class)->failSubmission(
             $this->generation,
             'submission_unconfirmed',
-            'We could not confirm the generation with Pixelforge. You were not charged.',
+            'We could not confirm the generation with Pixelforge. '.self::UNCONFIRMED_NOTICE,
         );
     }
 
@@ -113,10 +116,12 @@ class SubmitGeneration implements ShouldQueue
         ])->save();
 
         if ($failures > config('pixelforge.max_transient_failures')) {
-            // After a network error the request may have reached Pixelforge anyway;
-            // the reconciler and late webhooks can still settle it correctly.
+            // After a network error the request may have reached Pixelforge anyway.
+            // If it did, its `succeeded` webhook still settles (and charges) it. The
+            // reconciler can't: without a Pixelforge id there is nothing to poll.
             $code = $e->isAmbiguous() ? 'submission_unconfirmed' : $e->errorCode;
-            $stateMachine->failSubmission($generation, $code, $e->userMessage().' You were not charged.');
+            $notice = $e->isAmbiguous() ? self::UNCONFIRMED_NOTICE : 'You were not charged.';
+            $stateMachine->failSubmission($generation, $code, $e->userMessage().' '.$notice);
 
             return;
         }

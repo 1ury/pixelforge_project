@@ -26,6 +26,7 @@ Other commands:
 - `php artisan app:make-admin you@example.com` unlocks the admin report.
 - `composer test` runs Pint, then the test suite.
 - `vendor/bin/phpstan` runs static analysis.
+- `npm test` checks that the browser cost estimate matches the server one.
 
 ## How it works
 

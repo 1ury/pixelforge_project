@@ -9,6 +9,7 @@ use App\Jobs\SubmitGeneration;
 use App\Models\Generation;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Inertia\Testing\AssertableInertia;
@@ -43,6 +44,20 @@ class GenerateTest extends TestCase
                 ->has('generations', 1)
                 ->where('pricing.rates.output_tokens', '40.00')
                 ->where('markupPercent', 25));
+    }
+
+    public function test_the_page_falls_back_to_the_configured_pricing_when_pixelforge_is_down(): void
+    {
+        Http::swap(new Factory);
+        Http::fake(['*/pricing' => Http::response([], 503)]);
+
+        $this->actingAs(User::factory()->create())
+            ->get(route('generations.index'))
+            ->assertOk()
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->where('pricing.rates.output_tokens', config('pixelforge.fallback_pricing.rates.output_tokens')));
+
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/pricing'));
     }
 
     public function test_starting_a_generation_reserves_its_maximum_cost(): void

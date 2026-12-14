@@ -9,6 +9,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use RuntimeException;
 use Tests\Support\PixelforgeFixtures;
 use Tests\TestCase;
 
@@ -40,10 +41,15 @@ class SubmitGenerationTest extends TestCase
 
         $this->runJob();
 
+        // Exactly these fields: Pixelforge answers 422 to unknown ones.
         Http::assertSent(fn (Request $request) => $request->hasHeader('Idempotency-Key', $this->generation->id)
-            && $request['metadata'] === ['local_id' => $this->generation->id]
-            && $request['reference_images'] === ['https://example.com/a.png']
-            && ! isset($request['unknown']));
+            && $request->data() === [
+                'prompt' => $this->generation->prompt,
+                'size' => $this->generation->size,
+                'quality' => $this->generation->quality,
+                'reference_images' => ['https://example.com/a.png'],
+                'metadata' => ['local_id' => $this->generation->id],
+            ]);
 
         $generation = $this->generation->fresh();
         $this->assertSame(GenerationStatus::Queued, $generation->status);
@@ -143,6 +149,48 @@ class SubmitGenerationTest extends TestCase
         $this->runJob();
 
         Http::assertNothingSent();
+    }
+
+    public function test_a_network_error_is_retried_with_the_same_idempotency_key(): void
+    {
+        Http::fake(['*/generations' => Http::failedConnection()]);
+
+        $this->runJob()->assertReleased(delay: 2);
+        $this->runJob()->assertReleased(delay: 4);
+
+        $keys = Http::recorded()->map(fn (array $pair) => $pair[0]->header('Idempotency-Key')[0]);
+        $this->assertSame([$this->generation->id], $keys->unique()->values()->all());
+        $this->assertSame(self::HOLD, $this->generation->fresh()->hold_nano);
+    }
+
+    public function test_repeated_network_errors_end_as_unconfirmed(): void
+    {
+        $this->generation->update(['transient_failures' => 5]);
+        Http::fake(['*/generations' => Http::failedConnection()]);
+
+        $this->runJob()->assertNotReleased();
+
+        // Not "connection_error": this code lets a late success still settle it.
+        $this->assertFailedForFree('submission_unconfirmed');
+        $this->assertStringContainsString('You have not been charged', $this->generation->fresh()->error_message);
+    }
+
+    public function test_an_unexpected_job_failure_releases_the_hold_as_unconfirmed(): void
+    {
+        (new SubmitGeneration($this->generation))->failed(new RuntimeException('boom'));
+
+        $this->assertFailedForFree('submission_unconfirmed');
+    }
+
+    public function test_the_daily_limit_fails_immediately_instead_of_waiting(): void
+    {
+        Http::fake(['*/generations' => Http::response(['error' => [
+            'type' => 'rate_limit_error', 'code' => 'daily_limit_exceeded', 'message' => 'Daily limit.',
+        ]], 429)]);
+
+        $this->runJob()->assertNotReleased();
+
+        $this->assertFailedForFree('daily_limit_exceeded');
     }
 
     private function runJob(): SubmitGeneration

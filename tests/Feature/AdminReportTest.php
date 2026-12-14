@@ -76,6 +76,35 @@ class AdminReportTest extends TestCase
                 ->where('report.reconciled', false));
     }
 
+    public function test_a_day_pixelforge_leaves_out_does_not_count_as_reconciled(): void
+    {
+        $admin = User::factory()->create(['is_admin' => true]);
+        $this->succeeded($admin, '2026-12-02 13:00:00', 62_810_000, [12, 0, 1100, 1500]);
+        Http::fake(['*/usage*' => Http::response(['data' => []])]);
+
+        $this->actingAs($admin)
+            ->get(route('admin.report', ['start' => '2026-12-02', 'end' => '2026-12-02']))
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->where('report.days.0.pixelforge.matches', false)
+                ->where('report.days.0.pixelforge.difference.nano', 62_810_000)
+                ->where('report.reconciled', false));
+    }
+
+    public function test_still_reports_our_numbers_when_the_usage_endpoint_is_down(): void
+    {
+        $admin = User::factory()->create(['is_admin' => true]);
+        $this->succeeded($admin, '2026-12-02 13:00:00', 62_810_000, [12, 0, 1100, 1500]);
+        Http::fake(['*/usage*' => Http::response([], 503)]);
+
+        $this->actingAs($admin)
+            ->get(route('admin.report', ['start' => '2026-12-02', 'end' => '2026-12-02']))
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->where('report.totals.provider_cost.nano', 62_810_000)
+                ->where('report.days.0.pixelforge', null)
+                ->where('report.reconciled', false)
+                ->whereNot('report.usage_error', null));
+    }
+
     /** @param array{0: int, 1: int, 2: int, 3: int} $tokens */
     private function succeeded(User $user, string $completedAt, int $providerCost, array $tokens): void
     {
